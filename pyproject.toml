@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cc-helper"
+version = "0.1.0"
+description = "Unofficial helper for the Claude Code CLI: every session in one picker, edit review, readable transcripts, screenshots, cleanup"
+readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
+requires-python = ">=3.10"
+classifiers = ["Environment :: Console", "Operating System :: POSIX :: Linux"]
+
+[project.urls]
+Homepage = "https://github.com/C0deRatoR/cc-helper"
+
+[project.scripts]
+cch = "cch:main"
+
+[tool.setuptools]
+py-modules = ["cch"]

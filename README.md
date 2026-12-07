@@ -1,0 +1,124 @@
+# cc-helper
+
+**An unofficial helper for the [Claude Code](https://code.claude.com/docs) CLI.** It fills gaps the CLI leaves:
+
+- **Every session in one picker.** `claude -r` only lists sessions started in the current folder. `cch` lists all of them, with real titles and a preview, and resumes each one in the folder it was started in.
+- **Review what a session changed.** See every file a session edited, with each edit shown as a diff. This works without git and is still accurate after you commit.
+- **Readable transcripts.** Turn any session into clean Markdown, without the tool noise, to read or share.
+- **Screenshots for prompts.** Grab part of the screen and get a path you can paste straight into Claude.
+- **Storage cleanup.** See how much disk your sessions use, move old ones to a trash folder, and restore them.
+
+It's a single Python file that uses only the standard library. It reads Claude Code's local session files and never touches the network.
+
+> Not made by or affiliated with Anthropic. "Claude" and "Claude Code" are Anthropic's trademarks.
+
+## Install
+
+You need Linux, Python 3.10 or newer, a recent [fzf](https://github.com/junegunn/fzf) (tested with 0.75), and [ripgrep](https://github.com/BurntSushi/ripgrep).
+
+```sh
+uv tool install git+https://github.com/C0deRatoR/cc-helper
+# or: pipx install git+https://github.com/C0deRatoR/cc-helper
+```
+
+You can also copy `cch.py` anywhere on your `PATH` as `cch`.
+
+Optional, for specific commands:
+
+| Command | Needs |
+|---|---|
+| `cch menu` | rofi, or any dmenu-style menu such as wofi, fuzzel or dmenu |
+| `cch shot` | Wayland: grim, slurp, wl-copy. X11: maim, xclip |
+| notifications | notify-send |
+
+## Usage
+
+```
+cch                 picker over every session from every folder; Enter resumes it here
+cch menu            the same list in rofi (or any dmenu-style menu); opens a new terminal
+cch toggle          open or close the picker in its own terminal window (bind it to a hotkey)
+cch rename ID       give a session a name; `claude -r NAME` finds it too
+cch delete ID       move a session to the trash
+cch diff [ID]       files a session edited, each edit as a diff (default: latest session here)
+cch read ID         the conversation as Markdown in your pager
+cch export ID       the same Markdown on stdout
+cch shot            screenshot a region and copy its path, to paste into a prompt
+cch du              disk used by sessions, per project
+cch prune DAYS      move sessions untouched for DAYS days to the trash
+cch restore ID      bring a session back from the trash
+```
+
+### Keys in the picker
+
+| Key | Action |
+|---|---|
+| Enter | resume the session |
+| ctrl-f | switch between searching titles and searching inside whole conversations |
+| ctrl-e | review the session's edits: each file with its diffs; Enter opens it in `$EDITOR` |
+| ctrl-o | read the conversation in `$PAGER` (default `less -R`, or `more` if less isn't installed) |
+| ctrl-r | rename the session |
+| ctrl-d | move the session to the trash |
+| Esc | quit |
+
+Session titles use the name you set with `claude -n` or `cch rename` first, then Claude's own title, then your first prompt.
+
+## Configuration
+
+Configuration is through environment variables:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CCH_TERMINAL` | `xdg-terminal-exec` | Terminal used to open new windows, for example `kitty`, `foot`, `alacritty -e` or `wezterm start --` |
+| `CCH_TOGGLE_TERMINAL` | `$CCH_TERMINAL` | Terminal used by `cch toggle`, for example `kitty --start-as=fullscreen` |
+| `CCH_CLAUDE_ARGS` | *(none)* | Extra flags for `claude` when resuming, for example `--model opus` |
+| `CCH_MENU` | `rofi -dmenu -i -p Claude` | Menu for `cch menu`, for example `wofi --dmenu` or `fuzzel --dmenu` |
+| `CLAUDE_CONFIG_DIR` | `~/.claude` | Where Claude Code keeps its data (Claude Code reads this too) |
+
+## Hotkeys
+
+Window managers usually don't read your shell's rc files. Set the variables inline, as below, or in `~/.config/environment.d/`. Use the full path to `cch` if `~/.local/bin` isn't on the window manager's `PATH`.
+
+**Hyprland** (`hyprland.conf`):
+
+```
+bind = SUPER, O, exec, env CCH_TERMINAL=kitty cch menu
+bind = SUPER SHIFT, O, exec, env CCH_TOGGLE_TERMINAL="kitty --start-as=fullscreen" cch toggle
+bind = SUPER ALT, O, exec, cch shot
+```
+
+**Sway / i3**:
+
+```
+bindsym $mod+o exec env CCH_TERMINAL=foot cch menu
+bindsym $mod+Shift+o exec cch toggle
+bindsym $mod+Mod1+o exec cch shot
+```
+
+How `cch toggle` works: it opens the picker in a new terminal window, and running it again closes that window. To open it full screen, use a terminal flag (kitty: `--start-as=fullscreen`) or a window rule in your window manager.
+
+## How it works
+
+- **Where sessions come from:** Claude Code stores each session as `~/.claude/projects/<folder>/<session-id>.jsonl`. This format is undocumented and can change in any Claude Code update. The tests cover every part `cch` relies on, so a format change shows up as a failing test.
+- **Speed:** the session list is cached in `~/.cache/cc-helper/`, and only changed sessions are read again. In practice that's about 0.04 s for 100+ sessions totalling over 600 MB.
+- **Diffs** are built from the session's own Edit and Write calls, and failed calls are skipped. A Write shows the whole file as added, because the session doesn't record what it overwrote.
+- **Full-text search** runs over the raw files, so text from tool output can match too.
+- **Renaming** writes the same records `claude -n` does.
+- **Writes:** `cch` only writes to session files when you rename one. Everything else reads them, or moves them as a whole.
+
+## Trash
+
+`delete` and `prune` never delete anything. They move sessions, together with their `<id>/` folders, to `~/.local/share/cc-helper/trash/`. Sessions changed in the last 2 minutes are refused, because they may still be open. Bring one back with `cch restore ID`. To free the space for good:
+
+```sh
+rm -r ~/.local/share/cc-helper/trash
+```
+
+## Development
+
+```sh
+python -m unittest
+```
+
+## License
+
+GPL-3.0-or-later, see `LICENSE`.
