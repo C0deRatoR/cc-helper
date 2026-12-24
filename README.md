@@ -79,6 +79,25 @@ Session titles use the name you set with `claude -n` or `cch rename` first, then
 - **Summaries** show under each session. *Summarize* writes one for the open session, and *Use title* renames it to the title the summary suggests.
 - Keys: `/` search, `j`/`k` move, `Enter` resume, `r` rename, `g` move to group, `x` select, `Delete` trash.
 
+To keep it running, use a systemd user service. Tie it to the desktop session, not `default.target`: *Resume in terminal* opens a window, which needs the display variables the session provides. Save this as `~/.config/systemd/user/cch-ui.service`:
+
+```ini
+[Unit]
+Description=cch ui: Claude Code session manager on http://127.0.0.1:7377
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/cch ui 7377 --no-open
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
+```
+
+Then run `systemctl --user enable --now cch-ui` and bookmark http://127.0.0.1:7377/. After you update cch, run `systemctl --user restart cch-ui`.
+
 The server only answers requests addressed to `127.0.0.1` or `localhost`, and changes need a token that only the served page has. Other web pages can't read your sessions or change them.
 
 ### Summaries (`cch summarize`)
