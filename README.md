@@ -53,6 +53,7 @@ cch shot            screenshot a region and copy its path, to paste into a promp
 cch du              disk used by sessions, per project
 cch prune DAYS      move sessions untouched for DAYS days to the trash
 cch restore ID      bring a session back from the trash
+cch purge DAYS      delete for good what has been in the trash for DAYS days (0: all of it)
 ```
 
 ### Keys in the picker
@@ -103,7 +104,7 @@ The server only answers requests addressed to `127.0.0.1` or `localhost`, and ch
 
 ### Summaries (`cch summarize`)
 
-`cch summarize` sends each session's conversation to Claude through `claude -p` and stores a short title and a summary of 1 to 3 sentences in `~/.local/share/cc-helper/summaries.json`. With no IDs it does every session that has no summary yet, or that has grown since its summary. `--force` redoes all of them. `--rename` also renames each session to its title, keeping its group.
+`cch summarize` sends each session's conversation to Claude through `claude -p` and stores a short title, a summary of 1 to 3 sentences, and the group the session fits best in `~/.local/share/cc-helper/summaries.json`. With no IDs it does every session that has no summary yet, or that has grown since its summary. `--force` redoes all of them. `--rename` also renames each session to its title. A session already in a group stays there. One without a group joins the group Claude picked: Claude is shown your existing groups, and it names a new one only if none fits.
 
 - It sends what `cch export` shows: what you typed, what Claude said, and one line per tool call. Tool output is left out. A long session sends its first 30,000 and last 90,000 characters.
 - `claude` runs with no tools, no settings, no MCP servers and no saved session, so a conversation can't make it do anything, and summarizing doesn't add new sessions. Up to 4 run at once.
@@ -111,7 +112,7 @@ The server only answers requests addressed to `127.0.0.1` or `localhost`, and ch
 
 #### Summarize new sessions automatically
 
-`cch summarize --auto` handles sessions that have been quiet for 30 minutes and have no current summary. It leaves open sessions alone, so it doesn't summarize them again every time they grow. A new session gets a summary and is renamed after its work. A session that already had a summary and has grown since gets a new summary, but keeps its name, in case you chose that name yourself.
+`cch summarize --auto` handles sessions that have been quiet for 30 minutes and have no current summary. It leaves open sessions alone, so it doesn't summarize them again every time they grow. A new session gets a summary, is renamed after its work, and joins the group it fits best. A session that already had a summary and has grown since gets a new summary, but keeps its name, in case you chose that name yourself.
 
 Run it every 30 minutes with a systemd user timer. Save `~/.config/systemd/user/cch-summarize.service`:
 
@@ -122,6 +123,7 @@ Description=cch: summarize Claude Code sessions quiet for 30 minutes
 [Service]
 Type=oneshot
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/cch purge 14
 ExecStart=%h/.local/bin/cch summarize --auto
 TimeoutStartSec=30min
 ```
@@ -140,7 +142,7 @@ OnUnitActiveSec=30min
 WantedBy=timers.target
 ```
 
-Then run `systemctl --user enable --now cch-summarize.timer`. To see what it did, run `journalctl --user -u cch-summarize`. `claude` must be on the `PATH` the service sets, and signed in.
+The first `ExecStart` also deletes for good what has been in the trash for 14 days. Leave it out to keep the trash. Then run `systemctl --user enable --now cch-summarize.timer`. To see what it did, run `journalctl --user -u cch-summarize`. `claude` must be on the `PATH` the service sets, and signed in.
 
 ## Configuration
 
@@ -188,7 +190,7 @@ How `cch toggle` works: it opens the picker in a new terminal window, and runnin
 
 ## Trash
 
-`delete` and `prune` never delete anything. They move sessions, together with their `<id>/` folders, to `~/.local/share/cc-helper/trash/`. Sessions changed in the last 2 minutes are refused, because they may still be open. Bring one back with `cch restore ID`. To free the space for good:
+`delete` and `prune` never delete anything, only `purge` does. They move sessions, together with their `<id>/` folders, to `~/.local/share/cc-helper/trash/`. Sessions changed in the last 2 minutes are refused, because they may still be open. Bring one back with `cch restore ID`. To free the space for good:
 
 ```sh
 rm -r ~/.local/share/cc-helper/trash

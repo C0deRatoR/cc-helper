@@ -103,7 +103,7 @@ class UiTest(Base):
             self.assertEqual(self.call("POST", "/api/summarize", {"id": SID})[0], 200)
         session = self.call("GET", "/api/sessions")[1]["sessions"][0]
         self.assertEqual((session["summary"], session["suggested"], session["summaryCurrent"]),
-                         ("Fixed it.", "Login token fix", True))
+                         ("Fixed it.", "Auth · Login token fix", True))
         self.assertEqual(self.title(), "Auth · fix the login bug")  # summarizing alone renames nothing
         self.assertEqual(self.call("POST", "/api/retitle", {"id": SID})[0], 200)
         self.assertEqual(self.title(), "Auth · Login token fix")

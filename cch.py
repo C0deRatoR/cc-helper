@@ -22,6 +22,7 @@ Storage
   cch du              disk used by sessions, per project
   cch prune DAYS      move sessions untouched for DAYS days to the trash
   cch restore ID      bring a session back from the trash
+  cch purge DAYS      delete for good what has been in the trash for DAYS days (0: all of it)
 
 Picker keys: enter resume, ctrl-f search inside conversations, ctrl-e edits, ctrl-o read,
 ctrl-r rename, ctrl-d delete, esc quit.
@@ -539,6 +540,27 @@ def usage() -> list[tuple[int, int, str]]:
     return sorted(table, reverse=True)
 
 
+def purge(days: float) -> tuple[int, int]:
+    """Deletes for good the sessions moved to the trash more than DAYS days ago, with their
+    folders and stored summaries. A move sets a file's ctime, so that's when it was trashed."""
+    cutoff = time.time() - days * DAY
+    count = freed = 0
+    for path in TRASH.glob("*/*.jsonl"):
+        if path.stat().st_ctime > cutoff:
+            continue
+        side = path.with_suffix("")
+        freed += path.stat().st_size + (size_of(side) if side.is_dir() else 0)
+        if side.is_dir():
+            shutil.rmtree(side)
+        path.unlink()
+        count += 1
+        drop_summary(path.stem)
+    for folder in TRASH.glob("*"):  # project folders left empty
+        if folder.is_dir() and not any(folder.iterdir()):
+            folder.rmdir()
+    return count, freed
+
+
 def old_sessions(days: float) -> list[dict]:
     cutoff = time.time() - days * DAY
     return [row for row in index() if row["mtime"] < cutoff]
@@ -568,8 +590,8 @@ SUMMARY_TIMEOUT = 180
 SUMMARY_WORKERS = 4
 AUTO_IDLE = 30 * 60  # --auto leaves a session alone until it has been quiet this long
 SUMMARY_SCHEMA = {
-    "type": "object", "additionalProperties": False, "required": ["title", "summary"],
-    "properties": {"title": {"type": "string"}, "summary": {"type": "string"}},
+    "type": "object", "additionalProperties": False, "required": ["title", "summary", "group"],
+    "properties": {"title": {"type": "string"}, "summary": {"type": "string"}, "group": {"type": "string"}},
 }
 SUMMARY_PROMPT = """You label Claude Code sessions so their owner can find them again later.
 The input is one session's transcript as Markdown: what the person typed, what Claude replied, and
@@ -579,7 +601,11 @@ Return:
 - title: what was actually worked on or done, 3 to 8 words, specific (name the app, feature, bug,
   person or file), sentence case, no trailing period, no project or group prefix, no dates.
 - summary: 1 to 3 plain sentences: what was asked, what was done or decided, and anything left
-  unfinished. No preamble like "In this session"."""
+  unfinished. No preamble like "In this session".
+- group: the existing group (listed with the request) this session belongs with, spelled exactly
+  as listed. Strongly prefer an existing one. Only if none fits at all, a new group name of 1 or 2
+  words naming the product, app or area, in the style of the existing ones."""
+GROUP_MAX = 30
 
 
 def summaries() -> dict[str, dict]:
@@ -602,6 +628,18 @@ def save_summary(session_id: str, entry: dict) -> None:
         tmp.replace(SUMMARIES)
 
 
+def drop_summary(session_id: str) -> None:
+    if session_id not in summaries():
+        return
+    with (DATA / "summaries.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = summaries()
+        data.pop(session_id, None)
+        tmp = SUMMARIES.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False))
+        tmp.replace(SUMMARIES)
+
+
 def summary_is_current(row: dict, known: dict[str, dict]) -> bool:
     entry = known.get(row["id"])
     return bool(entry) and entry.get("size") == row["size"]
@@ -615,14 +653,26 @@ def summary_input(row: dict) -> str:
     return text[:head] + "\n\n[... the middle of the session is left out ...]\n\n" + text[-(SUMMARY_INPUT - head):]
 
 
-def summarize(row: dict) -> dict:
+def known_groups() -> list[str]:
+    """Groups that sessions were put in by name ("Group · ..."), for the model to pick from."""
+    return sorted({group for group, _, grouped in map(split_title, index()) if grouped})
+
+
+def clean_group(value: object) -> str | None:
+    group = " ".join(str(value or "").split()).strip(SEP.strip() + " ")
+    return group if group and len(group) <= GROUP_MAX and SEP.strip() not in group else None
+
+
+def summarize(row: dict, groups: list[str] | None = None) -> dict:
     """Asks Claude for a title and summary of one session and stores them. Runs `claude -p` with no
     tools, no settings or MCP servers, and no saved session, so the transcript can't make it act."""
     need("claude")
+    groups = known_groups() if groups is None else groups
+    listed = f"Existing groups: {'; '.join(groups)}" if groups else "There are no groups yet."
     command = ["claude", "-p", "--no-session-persistence", "--tools", "", "--strict-mcp-config",
                "--setting-sources", "", "--model", os.environ.get("CCH_SUMMARY_MODEL", "haiku"),
                "--output-format", "json", "--json-schema", json.dumps(SUMMARY_SCHEMA),
-               "--system-prompt", SUMMARY_PROMPT, "Label the session transcript given on stdin."]
+               "--system-prompt", SUMMARY_PROMPT, f"Label the session transcript given on stdin.\n\n{listed}"]
     try:
         done = subprocess.run(command, input=summary_input(row), capture_output=True, text=True,
                               timeout=SUMMARY_TIMEOUT, cwd=tempfile.gettempdir())
@@ -641,13 +691,18 @@ def summarize(row: dict) -> dict:
     if not title or not summary:
         raise ValueError("claude returned an empty title or summary")
     entry = {"title": title, "summary": summary, "size": row["size"], "at": time.time()}
+    if group := clean_group(data.get("group")):
+        entry["group"] = group
     save_summary(row["id"], entry)
     return entry
 
 
 def suggested_title(row: dict, entry: dict) -> str:
-    """The full title a summary suggests for a session: its name, in the session's own group."""
+    """The full title a summary suggests for a session: its name, in the session's own group, or
+    in the group the summary picked if the session has none."""
     group, _, grouped = split_title(row)
+    if not grouped and entry.get("group"):
+        group, grouped = entry["group"], True
     name = entry["title"]
     if grouped and name.lower().startswith(group.lower()) and name[len(group):][:1] in (" ", ":", "-", "–"):  # "HEXoFORM · HEXoFORM demo" reads badly
         rest = name[len(group):].lstrip(" :-–")
@@ -681,9 +736,11 @@ def summarize_many(rows: list[dict], retitle: set[str]) -> None:
 
     def one(row: dict) -> tuple[dict, dict | None, str]:
         try:
-            return row, summarize(row), ""
+            return row, summarize(row, groups), ""
         except ValueError as e:
             return row, None, str(e)
+
+    groups = known_groups()
 
     with ThreadPoolExecutor(SUMMARY_WORKERS) as pool:
         for row, entry, error in pool.map(one, rows):
@@ -764,6 +821,13 @@ def main(argv: list[str] | None = None) -> None:
         except ValueError:
             raise SystemExit("cch: prune takes a number of days, e.g. cch prune 90") from None
         prune(days)
+    elif cmd == "purge" and args:
+        try:
+            days = float(args[0])
+        except ValueError:
+            raise SystemExit("cch: purge takes a number of days, e.g. cch purge 14") from None
+        count, freed = purge(days)
+        print(f"Deleted {count} trashed sessions for good ({human(freed)}).")
     elif cmd == "restore" and args:
         print(f"Restored to {restore(args[0])}")
     else:

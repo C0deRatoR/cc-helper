@@ -35,7 +35,7 @@ def session_json(row: dict, known: dict[str, dict]) -> dict:
     return {"id": row["id"], "title": " ".join(row["title"].split()), "group": group, "name": name,
             "cwd": row["cwd"], "project": cch.project(row["cwd"]), "mtime": row["mtime"], "size": row["size"],
             "folderExists": Path(row["cwd"]).is_dir(), "summary": entry.get("summary", ""),
-            "suggested": cch.split_title({**row, "title": cch.suggested_title(row, entry)})[1] if entry else "", "summaryCurrent": cch.summary_is_current(row, known)}
+            "suggested": cch.suggested_title(row, entry) if entry else "", "summaryCurrent": cch.summary_is_current(row, known)}
 
 
 def edits_json(row: dict) -> list[dict]:
@@ -385,11 +385,11 @@ function cur() { return S.sessions.find((s) => s.id === S.current); }
 function renderSummary() {
   const s = cur(), box = $("#summary"); if (!s || !box) return;
   const busy = S.summarizing.has(s.id);
-  const retitle = s.suggested && s.suggested !== s.name;
+  const retitle = s.suggested && s.suggested !== s.title;
   box.innerHTML = (s.summary ? esc(s.summary) + (s.summaryCurrent ? "" : ' <span class="old">(the session has grown since)</span>')
       : '<span class="none">No summary yet.</span>') +
     `<div class="sbtns"><button id="summ" ${busy ? "disabled" : ""}>${busy ? "Summarizing…" : s.summary ? "Summarize again" : "Summarize"}</button>` +
-    (retitle ? `<button id="retitle" title="Rename to the suggested title, keeping the group">Use title: ${esc(s.suggested)}</button>` : "") + "</div>";
+    (retitle ? `<button id="retitle" title="Rename to the suggested title">Use title: ${esc(s.suggested.startsWith(s.group + SEP) ? s.suggested.slice(s.group.length + SEP.length) : s.suggested)}</button>` : "") + "</div>";
 }
 function renderHead() {
   const s = cur(); if (!s) return;

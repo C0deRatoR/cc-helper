@@ -208,6 +208,22 @@ class SummaryTest(Base):
         self.assertTrue(cch.summary_is_current(cch.find(SID), cch.summaries()))
         self.assertEqual(cch.find(SID)["title"], "My own name")
 
+    def test_new_sessions_join_the_group_claude_picks_from_the_existing_ones(self):
+        other = self.folder / "66666666-7777-8888-9999-000000000000.jsonl"
+        self.write(record(type="custom-title", customTitle="Auth · Old login work"), user("x"), path=other)
+        self.write(*self.basic())
+        reply = claude_reply(structured(title="Login token fix", summary="Fixed it.", group=" Auth "))
+        with mock.patch.object(cch, "need"), mock.patch.object(cch.subprocess, "run", return_value=reply) as run:
+            entry = cch.summarize(cch.find(SID))
+        self.assertIn("Existing groups: Auth", run.call_args.args[0][-1])
+        self.assertEqual(entry["group"], "Auth")
+        cch.apply_title(cch.find(SID), entry)
+        self.assertEqual(cch.find(SID)["title"], "Auth · Login token fix")
+        cch.apply_title(cch.find(SID), {**entry, "group": "Web"})  # a grouped session keeps its group
+        self.assertEqual(cch.find(SID)["title"], "Auth · Login token fix")
+        for bad in ("", "a · b", "x" * 40):
+            self.assertIsNone(cch.clean_group(bad))
+
     def test_apply_title_keeps_the_group(self):
         self.write(*self.basic())
         cch.apply_title(self.only_row(), {"title": "Login fix"})
@@ -230,6 +246,17 @@ class TrashTest(Base):
         cch.restore(SID)
         self.assertTrue((self.folder / SID / "subagents").is_dir())
         self.assertEqual(self.only_row()["id"], SID)
+
+    def test_purge_deletes_only_what_was_trashed_long_enough_ago(self):
+        self.write(*self.basic())
+        (self.folder / SID).mkdir()
+        cch.save_summary(SID, {"title": "t", "summary": "s", "size": 1})
+        cch.trash(self.only_row())
+        self.assertEqual(cch.purge(1), (0, 0))  # trashed just now
+        count, freed = cch.purge(0)
+        self.assertEqual(count, 1)
+        self.assertGreater(freed, 0)
+        self.assertEqual((list(cch.TRASH.iterdir()), cch.summaries()), ([], {}))
 
     def test_restore_refuses_to_overwrite(self):
         self.write(*self.basic())
