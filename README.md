@@ -2,13 +2,14 @@
 
 **An unofficial helper for the [Claude Code](https://code.claude.com/docs) CLI.** It fills gaps the CLI leaves:
 
+- **A session manager in your browser.** `cch ui` shows every session sorted into groups, with search, the full conversation, the files it edited, and buttons to resume, rename, regroup or trash.
 - **Every session in one picker.** `claude -r` only lists sessions started in the current folder. `cch` lists all of them, with real titles and a preview, and resumes each one in the folder it was started in.
 - **Review what a session changed.** See every file a session edited, with each edit shown as a diff. This works without git and is still accurate after you commit.
 - **Readable transcripts.** Turn any session into clean Markdown, without the tool noise, to read or share.
 - **Screenshots for prompts.** Grab part of the screen and get a path you can paste straight into Claude.
 - **Storage cleanup.** See how much disk your sessions use, move old ones to a trash folder, and restore them.
 
-It's a single Python file that uses only the standard library. It reads Claude Code's local session files and never touches the network.
+It's plain Python that uses only the standard library: `cch.py`, plus `cch_ui.py` for the browser page. It reads Claude Code's local session files and never touches the network.
 
 > Not made by or affiliated with Anthropic. "Claude" and "Claude Code" are Anthropic's trademarks.
 
@@ -21,7 +22,7 @@ uv tool install git+https://github.com/C0deRatoR/cc-helper
 # or: pipx install git+https://github.com/C0deRatoR/cc-helper
 ```
 
-You can also copy `cch.py` anywhere on your `PATH` as `cch`.
+You can also copy `cch.py` anywhere on your `PATH` as `cch`, with `cch_ui.py` next to it if you want `cch ui`.
 
 Optional, for specific commands:
 
@@ -37,6 +38,7 @@ Optional, for specific commands:
 cch                 picker over every session from every folder; Enter resumes it here
 cch menu            the same list in rofi (or any dmenu-style menu); opens a new terminal
 cch toggle          open or close the picker in its own terminal window (bind it to a hotkey)
+cch ui [PORT]       session manager in your browser (default port 7377; --no-open to skip the browser)
 cch rename ID       give a session a name; `claude -r NAME` finds it too
 cch delete ID       move a session to the trash
 cch diff [ID]       files a session edited, each edit as a diff (default: latest session here)
@@ -61,6 +63,18 @@ cch restore ID      bring a session back from the trash
 | Esc | quit |
 
 Session titles use the name you set with `claude -n` or `cch rename` first, then Claude's own title, then your first prompt.
+
+### The session manager (`cch ui`)
+
+`cch ui` starts a small server on `127.0.0.1` and opens the page in your browser. Ctrl-C stops it.
+
+- **Groups** come from titles. A session named `Hiring · Fix import` is in the group *Hiring*. A title without ` · ` falls into its project folder's group. Because a group is part of the name, `claude -r` and the picker show it too.
+- **Move sessions** between groups with *Move to group*, by dragging them onto a group, or by ticking several and using the bar at the top. Double-click a group to rename it. Renaming it to an existing group's name merges the two.
+- **Resume in terminal** opens the session in a new terminal window, in the folder it was started in (see `CCH_TERMINAL`). *Copy resume command* gives you the `cd … && claude --resume …` line instead.
+- **Search inside** searches whole conversations rather than titles.
+- Keys: `/` search, `j`/`k` move, `Enter` resume, `r` rename, `g` move to group, `x` select, `Delete` trash.
+
+The server only answers requests addressed to `127.0.0.1` or `localhost`, and changes need a token that only the served page has. Other web pages can't read your sessions or change them.
 
 ## Configuration
 
@@ -103,7 +117,7 @@ How `cch toggle` works: it opens the picker in a new terminal window, and runnin
 - **Diffs** are built from the session's own Edit and Write calls, and failed calls are skipped. A Write shows the whole file as added, because the session doesn't record what it overwrote.
 - **Full-text search** runs over the raw files, so text from tool output can match too.
 - **Renaming** writes the same records `claude -n` does.
-- **Writes:** `cch` only writes to session files when you rename one. Everything else reads them, or moves them as a whole.
+- **Writes:** `cch` only writes to session files when you rename one, or move one to a group, which is a rename. A rename keeps the file's modified time, so the list order stays the same. A session that was cut off mid-line gets the rename on a new line of its own. Everything else reads them, or moves them as a whole.
 
 ## Trash
 

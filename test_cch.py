@@ -107,6 +107,19 @@ class SessionTest(Base):
         self.assertEqual([json.loads(t)["type"] for t in tail], ["custom-title", "agent-name"])
         self.assertEqual(self.only_row()["title"], "Login fix")
 
+    def test_cut_off_lines_are_skipped_and_rename_starts_a_new_line(self):
+        cut = '{"type":"cost-state","modelUsage":{"inputTok'  # a session killed mid-write
+        self.write(user("fix the login bug"), cut + "\n", assistant({"type": "text", "text": "Fixed it."}), cut)
+        row = self.only_row()
+        self.assertEqual(row["title"], "fix the login bug")
+        cch.rename(row, "Login fix")
+        self.assertEqual(self.only_row()["title"], "Login fix")
+        self.assertEqual(self.only_row()["mtime"], row["mtime"])  # a rename keeps the list order
+        self.assertTrue(self.path.read_text().endswith(cut + "\n" + record(
+            type="custom-title", customTitle="Login fix", sessionId=SID) + record(
+            type="agent-name", agentName="Login fix", sessionId=SID)))
+        self.assertIn("Fixed it.", cch.export(row))
+
     def test_preview_shows_only_what_was_said(self):
         self.write(*self.basic())
         text = cch.preview(self.only_row())

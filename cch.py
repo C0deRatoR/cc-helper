@@ -5,6 +5,7 @@ Sessions
   cch                 picker over every session from every folder; Enter resumes it here
   cch menu            the same list in rofi (or any dmenu-style menu); opens a new terminal
   cch toggle          open or close the picker in its own terminal window (bind it to a hotkey)
+  cch ui [PORT]       session manager in your browser: groups, search, rename, resume, trash
   cch rename ID       give a session a name; `claude -r NAME` finds it too
   cch delete ID       move a session to the trash
 Review
@@ -58,13 +59,22 @@ ME = [sys.executable, str(Path(__file__).resolve())]
 
 # --- Sessions ----------------------------------------------------------------------------------
 
+def parse(line: bytes) -> dict:
+    """One record. A session killed mid-write leaves a cut-off line; Claude Code skips it, so do we."""
+    try:
+        record = json.loads(line)
+    except json.JSONDecodeError:
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
 def records(path: Path, *markers: bytes) -> Iterator[dict]:
     """Parsed records of a session file, only from lines containing one of the markers: a cheap
     bytes check first keeps 60 MB transcripts fast."""
     with path.open("rb") as f:
         for line in f:
-            if any(m in line for m in markers):
-                yield json.loads(line)
+            if any(m in line for m in markers) and (record := parse(line)):
+                yield record
 
 
 def blocks(record: dict) -> list[dict]:
@@ -80,15 +90,15 @@ def scan(path: Path) -> dict:
     with path.open("rb") as f:
         for line in f:
             if cwd is None and b'"cwd":"' in line:
-                cwd = json.loads(line).get("cwd")
+                cwd = parse(line).get("cwd")
             if b'"type":"custom-title"' in line:
-                custom = json.loads(line).get("customTitle")
+                custom = parse(line).get("customTitle") or custom
             elif b'"type":"agent-name"' in line:
-                name = json.loads(line).get("agentName")
+                name = parse(line).get("agentName") or name
             elif b'"type":"ai-title"' in line:
-                ai = json.loads(line).get("aiTitle")
+                ai = parse(line).get("aiTitle") or ai
             elif first is None and b'"type":"user"' in line:
-                first = prompt_text(json.loads(line))
+                first = prompt_text(parse(line))
     return {"cwd": cwd, "title": custom or name or ai or first or "(no prompt)"}
 
 
@@ -190,7 +200,7 @@ def preview(row: dict, count: int = 8) -> str:
     for line in tail:
         if b'"type":"user"' not in line and b'"type":"assistant"' not in line:
             continue
-        record = json.loads(line)
+        record = parse(line)
         if record.get("type") == "user" and (text := prompt_text(record)):
             said.append(f"you: {text}")
         elif record.get("type") == "assistant" and (text := said_text(record)):
@@ -204,11 +214,18 @@ def said_text(record: dict) -> str:
 
 
 def rename(row: dict, name: str) -> None:
-    """Writes the same two records `claude -n NAME` writes, so claude -r shows the name too."""
+    """Writes the same two records `claude -n NAME` writes, so claude -r shows the name too. The
+    file keeps its modified time: a rename isn't activity, and lists sort by it."""
+    before = row["path"].stat()
     new = [{"type": "custom-title", "customTitle": name, "sessionId": row["id"]},
            {"type": "agent-name", "agentName": name, "sessionId": row["id"]}]
-    with row["path"].open("a") as f:
-        f.writelines(json.dumps(r, separators=(",", ":")) + "\n" for r in new)
+    text = "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in new).encode()
+    with row["path"].open("a+b") as f:
+        if f.seek(0, os.SEEK_END):  # a cut-off last line: start ours on a line of its own
+            f.seek(-1, os.SEEK_END)
+            text = (b"" if f.read(1) == b"\n" else b"\n") + text
+        f.write(text)
+    os.utime(row["path"], ns=(before.st_atime_ns, before.st_mtime_ns))
 
 
 def trash(row: dict) -> Path:
@@ -548,6 +565,10 @@ def main(argv: list[str] | None = None) -> None:
         menu()
     elif cmd == "toggle":
         toggle()
+    elif cmd == "ui":
+        import cch_ui  # only this command needs the web page
+        port = int(args[0]) if args and args[0].isdigit() else cch_ui.PORT
+        cch_ui.serve(port, open_browser="--no-open" not in args)
     elif cmd == "diff":
         diff(find(args[0]) if args else latest_here(), args[1] if len(args) > 1 else None)
     elif cmd == "read" and args:
