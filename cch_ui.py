@@ -19,25 +19,23 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import cch
 
-SEP = " · "
+SEP = cch.SEP
 PORT = 7377
 MAX_TITLE = 200
 
 
 def split_title(row: dict) -> tuple[str, str]:
     """(group, name) of a session."""
-    title = " ".join(row["title"].split())
-    group, sep, name = title.partition(SEP)
-    if sep and group and name and len(group) <= 40:
-        return group, name
-    return cch.project(row["cwd"]), title
+    return cch.split_title(row)[:2]
 
 
-def session_json(row: dict) -> dict:
+def session_json(row: dict, known: dict[str, dict]) -> dict:
     group, name = split_title(row)
+    entry = known.get(row["id"]) or {}
     return {"id": row["id"], "title": " ".join(row["title"].split()), "group": group, "name": name,
             "cwd": row["cwd"], "project": cch.project(row["cwd"]), "mtime": row["mtime"], "size": row["size"],
-            "folderExists": Path(row["cwd"]).is_dir()}
+            "folderExists": Path(row["cwd"]).is_dir(), "summary": entry.get("summary", ""),
+            "suggested": cch.split_title({**row, "title": cch.suggested_title(row, entry)})[1] if entry else "", "summaryCurrent": cch.summary_is_current(row, known)}
 
 
 def edits_json(row: dict) -> list[dict]:
@@ -95,8 +93,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == "/":
                 self.send(200, PAGE.replace("__TOKEN__", self.token).encode(), "text/html; charset=utf-8")
             elif parts == ["api", "sessions"]:
-                rows = cch.index()
-                self.reply({"sessions": [session_json(r) for r in rows],
+                rows, known = cch.index(), cch.summaries()
+                self.reply({"sessions": [session_json(r, known) for r in rows],
                             "bytes": sum(r["size"] for r in rows), "now": time.time()})
             elif parts == ["api", "search"]:
                 text = parse_qs(url.query).get("q", [""])[0]
@@ -151,6 +149,15 @@ class Handler(BaseHTTPRequestHandler):
                         skipped.append(f"{split_title(row)[1][:50]}: {e}")
                 if skipped:
                     raise ValueError("not moved: " + "; ".join(skipped))
+            elif action == "summarize":  # takes a while: claude -p reads the whole conversation
+                entry = cch.summarize(rows[0])
+                if body.get("rename"):
+                    cch.apply_title(rows[0], entry)
+            elif action == "retitle":  # use the stored suggestion
+                entry = cch.summaries().get(rows[0]["id"])
+                if not entry:
+                    raise ValueError("summarize this session first")
+                cch.apply_title(rows[0], entry)
             elif action == "resume":
                 cch.open_window(rows[0])
             else:
@@ -240,6 +247,12 @@ nav h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; colo
 .row .t { font-weight: 550; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .row .m { color: var(--muted); font-size: 12px; margin-top: 2px; }
 .row .a { color: var(--muted); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+.row .s { color: var(--muted); font-size: 12.5px; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.summary { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); font-size: 13.5px; }
+.summary .none { color: var(--muted); }
+.summary .old { color: var(--muted); font-size: 12px; }
+.summary .sbtns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.summary .sbtns button { font-size: 12.5px; padding: 4px 9px; }
 .chip { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 5px; background: var(--sel); color: var(--muted); margin-right: 6px; }
 .empty { padding: 40px 20px; text-align: center; color: var(--muted); }
 #detail { overflow: auto; display: flex; flex-direction: column; min-width: 0; }
@@ -286,7 +299,7 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); 
   <h1>Claude Code sessions</h1>
   <span class="stats" id="stats"></span>
   <div class="search">
-    <input type="search" id="q" placeholder="Filter titles…  ( / )" autocomplete="off">
+    <input type="search" id="q" placeholder="Filter titles and summaries…  ( / )" autocomplete="off">
     <button id="deep" title="Search inside whole conversations">Search inside</button>
   </div>
 </header>
@@ -304,7 +317,7 @@ kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--line); 
 <script>
 const TOKEN = "__TOKEN__";
 const SEP = " · ";
-const S = { sessions: [], group: "All", q: "", deep: null, current: null, tab: "chat", picked: new Set(), now: 0 };
+const S = { summarizing: new Set(), sessions: [], group: "All", q: "", deep: null, current: null, tab: "chat", picked: new Set(), now: 0 };
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -349,7 +362,7 @@ function visible() {
   const q = S.q.toLowerCase();
   return S.sessions.filter((s) =>
     (S.group === "All" || s.group === S.group) &&
-    (S.deep ? S.deep.has(s.id) : !q || s.title.toLowerCase().includes(q) || s.project.toLowerCase().includes(q)));
+    (S.deep ? S.deep.has(s.id) : !q || s.title.toLowerCase().includes(q) || s.project.toLowerCase().includes(q) || s.summary.toLowerCase().includes(q)));
 }
 
 function render() {
@@ -363,15 +376,25 @@ function render() {
   $("#list").innerHTML = `<div class="bulk ${picked ? "show" : ""}"><b>${picked} selected</b><button data-bulk="group">Move to group…</button><button data-bulk="trash" class="danger">Trash</button><button data-bulk="clear">Clear</button></div>` +
     (rows.length ? rows.map((s) => `<div class="row ${s.id === S.current ? "active" : ""}" data-id="${s.id}" draggable="true">
       <input type="checkbox" ${S.picked.has(s.id) ? "checked" : ""} aria-label="Select">
-      <div><div class="t">${esc(s.name)}</div><div class="m">${S.group === "All" ? `<span class="chip">${esc(s.group)}</span>` : ""}${esc(s.project)}${s.folderExists ? "" : " · folder gone"}</div></div>
+      <div><div class="t">${esc(s.name)}</div><div class="m">${S.group === "All" ? `<span class="chip">${esc(s.group)}</span>` : ""}${esc(s.project)}${s.folderExists ? "" : " · folder gone"}</div>${s.summary ? `<div class="s" title="${esc(s.summary)}">${esc(s.summary)}</div>` : ""}</div>
       <div class="a">${age(s.mtime)}<br>${size(s.size)}</div></div>`).join("")
       : `<div class="empty">${S.deep ? "No conversation mentions that." : "Nothing matches."}</div>`);
 }
 
 function cur() { return S.sessions.find((s) => s.id === S.current); }
+function renderSummary() {
+  const s = cur(), box = $("#summary"); if (!s || !box) return;
+  const busy = S.summarizing.has(s.id);
+  const retitle = s.suggested && s.suggested !== s.name;
+  box.innerHTML = (s.summary ? esc(s.summary) + (s.summaryCurrent ? "" : ' <span class="old">(the session has grown since)</span>')
+      : '<span class="none">No summary yet.</span>') +
+    `<div class="sbtns"><button id="summ" ${busy ? "disabled" : ""}>${busy ? "Summarizing…" : s.summary ? "Summarize again" : "Summarize"}</button>` +
+    (retitle ? `<button id="retitle" title="Rename to the suggested title, keeping the group">Use title: ${esc(s.suggested)}</button>` : "") + "</div>";
+}
 function renderHead() {
   const s = cur(); if (!s) return;
   const head = $(".dhead"); if (!head) return;
+  renderSummary();
   head.querySelector("h2").textContent = s.name;
   head.querySelector(".meta").innerHTML = `<span><span class="chip">${esc(s.group)}</span></span><span>${esc(s.cwd)}</span><span>${when(s.mtime)}</span><span>${size(s.size)}</span><span><code>${s.id}</code></span>`;
 }
@@ -379,6 +402,7 @@ async function show(id) {
   S.current = id; S.tab = S.tab || "chat"; render();
   const s = cur(); if (!s) return;
   $("#detail").innerHTML = `<div class="dhead"><h2 id="title" title="Click to rename"></h2><div class="meta"></div>
+    <div class="summary" id="summary"></div>
     <div class="actions"><button class="primary" id="resume" ${s.folderExists ? "" : "disabled title=\"Folder is gone\""}>Resume in terminal</button>
     <button id="copy">Copy resume command</button><button id="ren">Rename</button><button id="grp">Move to group</button><button class="danger" id="del">Trash</button></div>
     <div class="tabs"><button data-tab="chat">Conversation</button><button data-tab="edits">Files edited</button></div></div><div class="body" id="body"><div class="empty">Loading…</div></div>`;
@@ -450,6 +474,13 @@ async function act(path, body, done) {
   try { await api(path, body); if (done) toast(done); await load(true); return true; }
   catch (e) { toast(e.message, true); await load(true); return false; }
 }
+async function summarize(id) {
+  S.summarizing.add(id); renderSummary();
+  toast("Summarizing… claude is reading the conversation");
+  try { await api("/api/summarize", { id }); toast("Summary ready"); }
+  catch (e) { toast(e.message, true); }
+  S.summarizing.delete(id); await load(true);
+}
 async function rename() {
   const s = cur(); if (!s) return;
   const name = await ask("Rename session", s.name, `Stays in “${s.group}”. claude -r finds the new name too.`);
@@ -492,6 +523,8 @@ document.addEventListener("click", (e) => {
   else if (b.id === "resume") act("/api/resume", { id: S.current }, "Opening a terminal…");
   else if (b.id === "copy") { const s = cur(); navigator.clipboard.writeText(`cd ${JSON.stringify(s.cwd)} && claude --resume ${s.id}`).then(() => toast("Copied"), () => toast("Clipboard blocked", true)); }
   else if (b.id === "ren") rename();
+  else if (b.id === "summ") summarize(S.current);
+  else if (b.id === "retitle") act("/api/retitle", { id: S.current }, "Renamed");
   else if (b.id === "grp") moveTo([S.current]);
   else if (b.id === "del") trash([S.current]);
   else if (b.id === "deep") { if (S.deep) { S.deep = null; b.classList.remove("on"); render(); } else deepSearch(); }

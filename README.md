@@ -3,13 +3,14 @@
 **An unofficial helper for the [Claude Code](https://code.claude.com/docs) CLI.** It fills gaps the CLI leaves:
 
 - **A session manager in your browser.** `cch ui` shows every session sorted into groups, with search, the full conversation, the files it edited, and buttons to resume, rename, regroup or trash.
+- **A summary and a fitting title for every session.** `cch summarize` has Claude read each conversation and say what it was about, what got done and what's still open.
 - **Every session in one picker.** `claude -r` only lists sessions started in the current folder. `cch` lists all of them, with real titles and a preview, and resumes each one in the folder it was started in.
 - **Review what a session changed.** See every file a session edited, with each edit shown as a diff. This works without git and is still accurate after you commit.
 - **Readable transcripts.** Turn any session into clean Markdown, without the tool noise, to read or share.
 - **Screenshots for prompts.** Grab part of the screen and get a path you can paste straight into Claude.
 - **Storage cleanup.** See how much disk your sessions use, move old ones to a trash folder, and restore them.
 
-It's plain Python that uses only the standard library: `cch.py`, plus `cch_ui.py` for the browser page. It reads Claude Code's local session files and never touches the network.
+It's plain Python that uses only the standard library: `cch.py`, plus `cch_ui.py` for the browser page. It reads Claude Code's local session files. Only `cch summarize` sends anything anywhere: conversation text, to Claude, through your own `claude` command.
 
 > Not made by or affiliated with Anthropic. "Claude" and "Claude Code" are Anthropic's trademarks.
 
@@ -41,6 +42,9 @@ cch toggle          open or close the picker in its own terminal window (bind it
 cch ui [PORT]       session manager in your browser (default port 7377; --no-open to skip the browser)
 cch rename ID       give a session a name; `claude -r NAME` finds it too
 cch delete ID       move a session to the trash
+cch summarize [--rename] [--force] [ID...]
+                    a summary and a fitting title for each session, by `claude -p`
+                    (default: every session without a current summary); --rename applies the title
 cch diff [ID]       files a session edited, each edit as a diff (default: latest session here)
 cch read ID         the conversation as Markdown in your pager
 cch export ID       the same Markdown on stdout
@@ -71,10 +75,19 @@ Session titles use the name you set with `claude -n` or `cch rename` first, then
 - **Groups** come from titles. A session named `Hiring · Fix import` is in the group *Hiring*. A title without ` · ` falls into its project folder's group. Because a group is part of the name, `claude -r` and the picker show it too.
 - **Move sessions** between groups with *Move to group*, by dragging them onto a group, or by ticking several and using the bar at the top. Double-click a group to rename it. Renaming it to an existing group's name merges the two.
 - **Resume in terminal** opens the session in a new terminal window, in the folder it was started in (see `CCH_TERMINAL`). *Copy resume command* gives you the `cd … && claude --resume …` line instead.
-- **Search inside** searches whole conversations rather than titles.
+- **Search inside** searches whole conversations rather than titles and summaries.
+- **Summaries** show under each session. *Summarize* writes one for the open session, and *Use title* renames it to the title the summary suggests.
 - Keys: `/` search, `j`/`k` move, `Enter` resume, `r` rename, `g` move to group, `x` select, `Delete` trash.
 
 The server only answers requests addressed to `127.0.0.1` or `localhost`, and changes need a token that only the served page has. Other web pages can't read your sessions or change them.
+
+### Summaries (`cch summarize`)
+
+`cch summarize` sends each session's conversation to Claude through `claude -p` and stores a short title and a summary of 1 to 3 sentences in `~/.local/share/cc-helper/summaries.json`. With no IDs it does every session that has no summary yet, or that has grown since its summary. `--force` redoes all of them. `--rename` also renames each session to its title, keeping its group.
+
+- It sends what `cch export` shows: what you typed, what Claude said, and one line per tool call. Tool output is left out. A long session sends its first 30,000 and last 90,000 characters.
+- `claude` runs with no tools, no settings, no MCP servers and no saved session, so a conversation can't make it do anything, and summarizing doesn't add new sessions. Up to 4 run at once.
+- The default model is Haiku. Set `CCH_SUMMARY_MODEL` to use another, for example `sonnet`.
 
 ## Configuration
 
@@ -85,6 +98,7 @@ Configuration is through environment variables:
 | `CCH_TERMINAL` | `xdg-terminal-exec` | Terminal used to open new windows, for example `kitty`, `foot`, `alacritty -e` or `wezterm start --` |
 | `CCH_TOGGLE_TERMINAL` | `$CCH_TERMINAL` | Terminal used by `cch toggle`, for example `kitty --start-as=fullscreen` |
 | `CCH_CLAUDE_ARGS` | *(none)* | Extra flags for `claude` when resuming, for example `--model opus` |
+| `CCH_SUMMARY_MODEL` | `haiku` | Model `cch summarize` uses |
 | `CCH_MENU` | `rofi -dmenu -i -p Claude` | Menu for `cch menu`, for example `wofi --dmenu` or `fuzzel --dmenu` |
 | `CLAUDE_CONFIG_DIR` | `~/.claude` | Where Claude Code keeps its data (Claude Code reads this too) |
 

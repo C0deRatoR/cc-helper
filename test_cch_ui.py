@@ -95,6 +95,19 @@ class UiTest(Base):
         self.assertEqual(status, 400)
         self.assertIn("CCH_TERMINAL", data["error"])
 
+    def test_summarize_and_use_the_suggested_title(self):
+        self.call("POST", "/api/group", {"ids": [SID], "group": "Auth"})
+        self.assertEqual(self.call("POST", "/api/retitle", {"id": SID})[0], 400)  # nothing suggested yet
+        reply = test_cch.claude_reply(test_cch.structured(title="Login token fix", summary="Fixed it."))
+        with mock.patch.object(cch, "need"), mock.patch.object(cch.subprocess, "run", return_value=reply):
+            self.assertEqual(self.call("POST", "/api/summarize", {"id": SID})[0], 200)
+        session = self.call("GET", "/api/sessions")[1]["sessions"][0]
+        self.assertEqual((session["summary"], session["suggested"], session["summaryCurrent"]),
+                         ("Fixed it.", "Login token fix", True))
+        self.assertEqual(self.title(), "Auth · fix the login bug")  # summarizing alone renames nothing
+        self.assertEqual(self.call("POST", "/api/retitle", {"id": SID})[0], 200)
+        self.assertEqual(self.title(), "Auth · Login token fix")
+
     def test_transcript_and_edits(self):
         status, data = self.call("GET", f"/api/transcript/{SID}")
         self.assertIn("## You\n\nfix the login bug", data["markdown"])

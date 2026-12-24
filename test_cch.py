@@ -41,6 +41,7 @@ class Base(unittest.TestCase):
         self.tmp = tmp
         cch.PROJECTS, cch.CACHE, cch.TRASH = tmp / "projects", tmp / "cache" / "index.json", tmp / "trash"
         cch.PIDFILE = tmp / "picker.pid"
+        cch.DATA, cch.SUMMARIES = tmp / "data", tmp / "data" / "summaries.json"
         self.folder = cch.PROJECTS / "-home-me-proj"
         self.folder.mkdir(parents=True)
         self.path = self.folder / f"{SID}.jsonl"
@@ -137,6 +138,65 @@ class SessionTest(Base):
     def test_claude_config_dir_is_honored(self):
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": "/elsewhere/claude"}):
             self.assertEqual(load().PROJECTS, Path("/elsewhere/claude/projects"))
+
+
+def claude_reply(stdout: str, returncode: int = 0):
+    return subprocess.CompletedProcess([], returncode, stdout=stdout, stderr="")
+
+
+def structured(**output) -> str:
+    return json.dumps({"is_error": False, "result": json.dumps(output), "structured_output": output})
+
+
+class SummaryTest(Base):
+    def run_claude(self, stdout, returncode=0):
+        with mock.patch.object(cch, "need"), \
+                mock.patch.object(cch.subprocess, "run", return_value=claude_reply(stdout, returncode)) as run:
+            try:
+                return cch.summarize(self.only_row()), run
+            except ValueError as e:
+                return e, run
+
+    def test_summary_is_stored_and_claude_runs_without_tools_or_saved_sessions(self):
+        self.write(*self.basic())
+        entry, run = self.run_claude(structured(title="Fix login token expiry.", summary="Fixed  the\nbug."))
+        self.assertEqual((entry["title"], entry["summary"]), ("Fix login token expiry", "Fixed the bug."))
+        command = run.call_args.args[0]
+        for flag in ("--no-session-persistence", "--strict-mcp-config", "--json-schema"):
+            self.assertIn(flag, command)
+        self.assertEqual(command[command.index("--tools") + 1], "")
+        self.assertIn("fix the login bug", run.call_args.kwargs["input"])
+        self.assertNotIn("secret output", run.call_args.kwargs["input"])  # tool output never leaves
+        self.assertTrue(cch.summary_is_current(self.only_row(), cch.summaries()))
+        cch.rename(self.only_row(), "Login fix")  # a rename isn't new conversation
+        self.assertTrue(cch.summary_is_current(self.only_row(), cch.summaries()))
+        self.write(*self.basic(), user("one more thing"))
+        self.assertFalse(cch.summary_is_current(self.only_row(), cch.summaries()))
+
+    def test_bad_replies_are_errors_and_store_nothing(self):
+        self.write(*self.basic())
+        for stdout, code in (("Not logged in", 1), (json.dumps({"is_error": True, "result": "overloaded"}), 1),
+                             (structured(title=" ", summary="x"), 0), (json.dumps({"result": "plain"}), 0)):
+            error, _ = self.run_claude(stdout, code)
+            self.assertIsInstance(error, ValueError, stdout)
+        self.assertEqual(cch.summaries(), {})
+
+    def test_long_sessions_keep_their_start_and_end(self):
+        self.write(user("first ask"), assistant({"type": "text", "text": "x" * (cch.SUMMARY_INPUT * 2)}), user("last ask"))
+        text = cch.summary_input(self.only_row())
+        self.assertLessEqual(len(text), cch.SUMMARY_INPUT + 100)
+        self.assertIn("first ask", text)
+        self.assertIn("last ask", text)
+
+    def test_apply_title_keeps_the_group(self):
+        self.write(*self.basic())
+        cch.apply_title(self.only_row(), {"title": "Login fix"})
+        self.assertEqual(self.only_row()["title"], "Login fix")
+        cch.rename(self.only_row(), "Auth · old name")
+        cch.apply_title(self.only_row(), {"title": "Token expiry fix"})
+        self.assertEqual(self.only_row()["title"], "Auth · Token expiry fix")
+        cch.apply_title(self.only_row(), {"title": "Auth: login page redesign"})
+        self.assertEqual(self.only_row()["title"], "Auth · Login page redesign")
 
 
 class TrashTest(Base):
