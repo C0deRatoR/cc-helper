@@ -45,6 +45,7 @@ cch delete ID       move a session to the trash
 cch summarize [--rename] [--force] [ID...]
                     a summary and a fitting title for each session, by `claude -p`
                     (default: every session without a current summary); --rename applies the title
+cch summarize --auto  the same for a timer: see "Summarize new sessions automatically"
 cch diff [ID]       files a session edited, each edit as a diff (default: latest session here)
 cch read ID         the conversation as Markdown in your pager
 cch export ID       the same Markdown on stdout
@@ -107,6 +108,39 @@ The server only answers requests addressed to `127.0.0.1` or `localhost`, and ch
 - It sends what `cch export` shows: what you typed, what Claude said, and one line per tool call. Tool output is left out. A long session sends its first 30,000 and last 90,000 characters.
 - `claude` runs with no tools, no settings, no MCP servers and no saved session, so a conversation can't make it do anything, and summarizing doesn't add new sessions. Up to 4 run at once.
 - The default model is Haiku. Set `CCH_SUMMARY_MODEL` to use another, for example `sonnet`.
+
+#### Summarize new sessions automatically
+
+`cch summarize --auto` handles sessions that have been quiet for 30 minutes and have no current summary. It leaves open sessions alone, so it doesn't summarize them again every time they grow. A new session gets a summary and is renamed after its work. A session that already had a summary and has grown since gets a new summary, but keeps its name, in case you chose that name yourself.
+
+Run it every 30 minutes with a systemd user timer. Save `~/.config/systemd/user/cch-summarize.service`:
+
+```ini
+[Unit]
+Description=cch: summarize Claude Code sessions quiet for 30 minutes
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/cch summarize --auto
+TimeoutStartSec=30min
+```
+
+and `~/.config/systemd/user/cch-summarize.timer`:
+
+```ini
+[Unit]
+Description=cch: summarize quiet Claude Code sessions every 30 minutes
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=30min
+
+[Install]
+WantedBy=timers.target
+```
+
+Then run `systemctl --user enable --now cch-summarize.timer`. To see what it did, run `journalctl --user -u cch-summarize`. `claude` must be on the `PATH` the service sets, and signed in.
 
 ## Configuration
 

@@ -188,6 +188,26 @@ class SummaryTest(Base):
         self.assertIn("first ask", text)
         self.assertIn("last ask", text)
 
+    def test_auto_waits_for_quiet_sessions_and_renames_only_new_ones(self):
+        other = self.folder / "66666666-7777-8888-9999-000000000000.jsonl"
+        self.write(*self.basic())                                   # new, quiet for an hour
+        self.write(user("still typing"), age=60, path=other)        # new, but active a minute ago
+        rows, new = cch.auto_rows(cch.summaries())
+        self.assertEqual(([r["id"] for r in rows], new), ([SID], {SID}))
+        reply = claude_reply(structured(title="Login token fix", summary="Fixed it."))
+        with mock.patch.object(cch, "need"), mock.patch.object(cch.subprocess, "run", return_value=reply):
+            cch.main(["summarize", "--auto"])
+            self.assertEqual(cch.find(SID)["title"], "Login token fix")
+            cch.rename(cch.find(SID), "My own name")
+            with self.path.open("a") as f:                          # it grows: summary only, name stays
+                f.write(user("one more thing"))
+            os.utime(self.path, (time.time() - 3600,) * 2)
+            rows, new = cch.auto_rows(cch.summaries())
+            self.assertEqual(([r["id"] for r in rows], new), ([SID], set()))
+            cch.main(["summarize", "--auto"])
+        self.assertTrue(cch.summary_is_current(cch.find(SID), cch.summaries()))
+        self.assertEqual(cch.find(SID)["title"], "My own name")
+
     def test_apply_title_keeps_the_group(self):
         self.write(*self.basic())
         cch.apply_title(self.only_row(), {"title": "Login fix"})

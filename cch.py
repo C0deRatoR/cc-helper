@@ -11,6 +11,7 @@ Sessions
   cch summarize [--rename] [--force] [ID...]
                       summary and a fitting title for each session, written by `claude -p`
                       (default: every session without a current one); --rename applies the title
+  cch summarize --auto   for a timer: sessions idle 30 min; new ones are also renamed by their work
 Review
   cch diff [ID]       files a session edited, each edit as a diff (default: latest session here)
   cch read ID         the conversation as Markdown in your pager
@@ -565,6 +566,7 @@ def prune(days: float) -> None:
 SUMMARY_INPUT = 120_000  # characters of transcript sent; long sessions keep their start and end
 SUMMARY_TIMEOUT = 180
 SUMMARY_WORKERS = 4
+AUTO_IDLE = 30 * 60  # --auto leaves a session alone until it has been quiet this long
 SUMMARY_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["title", "summary"],
     "properties": {"title": {"type": "string"}, "summary": {"type": "string"}},
@@ -661,7 +663,16 @@ def apply_title(row: dict, entry: dict) -> str:
     return title
 
 
-def summarize_many(rows: list[dict], retitle: bool) -> None:
+def auto_rows(known: dict[str, dict]) -> tuple[list[dict], set[str]]:
+    """What --auto does: sessions quiet for AUTO_IDLE without a current summary, and which of
+    them are new. Only new ones get renamed: a session that already had a summary may have a
+    name its owner chose since."""
+    quiet = time.time() - AUTO_IDLE
+    rows = [r for r in index() if r["mtime"] < quiet and not summary_is_current(r, known)]
+    return rows, {r["id"] for r in rows if r["id"] not in known}
+
+
+def summarize_many(rows: list[dict], retitle: set[str]) -> None:
     if not rows:
         print("Every session already has a current summary (--force redoes them).")
         return
@@ -680,7 +691,7 @@ def summarize_many(rows: list[dict], retitle: bool) -> None:
                 failed += 1
                 print(f"\n✗ {row['title'][:70]}\n  {error}")
                 continue
-            shown = apply_title(row, entry) if retitle else entry["title"]
+            shown = apply_title(row, entry) if row["id"] in retitle else entry["title"]
             print(f"\n✓ {shown}\n  {entry['summary']}")
     if failed:
         raise SystemExit(f"cch: {failed} of {len(rows)} sessions failed")
@@ -717,9 +728,13 @@ def main(argv: list[str] | None = None) -> None:
     elif cmd == "summarize":
         ids = [a for a in args if not a.startswith("--")]
         known = summaries()
-        rows = [find(i) for i in ids] if ids else \
-            [r for r in index() if "--force" in args or not summary_is_current(r, known)]
-        summarize_many(rows, retitle="--rename" in args)
+        if "--auto" in args:
+            rows, new = auto_rows(known)
+            summarize_many(rows, retitle=new)
+        else:
+            rows = [find(i) for i in ids] if ids else \
+                [r for r in index() if "--force" in args or not summary_is_current(r, known)]
+            summarize_many(rows, retitle={r["id"] for r in rows} if "--rename" in args else set())
     elif cmd == "menu":
         menu()
     elif cmd == "toggle":
